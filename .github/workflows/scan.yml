@@ -1,9 +1,9 @@
 name: Scan
 
 # Scans this deliberately vulnerable code with Semgrep and Trivy, ranks their findings with
-# fix-first and today's CISA KEV and EPSS data, and uploads fix-first's SARIF to GitHub code
-# scanning: one alert per issue, labelled by fix-first's priority. The alerts are under
-# Security > Code scanning.
+# the fix-first GitHub Action and today's CISA KEV and EPSS data, and uploads fix-first's
+# SARIF to GitHub code scanning: one alert per issue, labelled by fix-first's priority. The
+# alerts are under Security > Code scanning.
 
 on:
   push:
@@ -27,42 +27,8 @@ env:
   SEMGREP_IMAGE: semgrep/semgrep@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
 
 jobs:
-  # fix-first from its main branch: this repository tests the latest version of the tool.
-  build-fix-first:
-    name: Build fix-first
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ronkatz72/fix-first
-          persist-credentials: false
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-          cache: maven
-
-      # Maven Central sometimes rate-limits shared runner IPs (HTTP 429): retry with a wait.
-      - name: Build
-        run: |
-          for attempt in 1 2 3; do
-            ./mvnw --batch-mode --no-transfer-progress package -DskipTests && exit 0
-            [ "$attempt" -lt 3 ] && { echo "::warning::Maven failed, retrying in $((attempt * 60))s"; sleep $((attempt * 60)); }
-          done
-          exit 1
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fix-first-jar
-          path: target/fix-first.jar
-          retention-days: 1
-          if-no-files-found: error
-
   scan:
     name: Scan, rank and upload
-    needs: build-fix-first
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -72,17 +38,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Get fix-first
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: fix-first-jar
-          path: ${{ runner.temp }}/tool
 
       # Semgrep (SAST): unsafe patterns in the code.
       - name: Semgrep
@@ -109,22 +64,28 @@ jobs:
           "$RUNNER_TEMP/trivy" fs --scanners vuln --offline-scan --skip-version-check \
             --format sarif --output "$RUNNER_TEMP/sarif/trivy.sarif" .
 
-      - name: Exploitation data
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP"
-          curl --fail --silent --show-error --location --proto '=https' --max-time 120 --output kev.json \
-            https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
-          curl --fail --silent --show-error --location --proto '=https' --max-time 120 --output epss.csv.gz \
-            https://epss.empiricalsecurity.com/epss_scores-current.csv.gz
+      # fix-first, from its v0.1.0 release. The action downloads the release jar, verifies
+      # that fix-first's release workflow built it from main, and fetches today's KEV and
+      # EPSS data. Pinned by commit SHA: a tag can be moved.
+      - name: Rank with fix-first (text, for the summary)
+        uses: ronkatz72/fix-first@01fcbca6895077399b5a1e5284fbb0727433bc9c # v0.1.0
+        with:
+          format: text
+          output: ${{ runner.temp }}/report.txt
+          sarif: |
+            ${{ runner.temp }}/sarif/semgrep.sarif
+            ${{ runner.temp }}/sarif/trivy.sarif
 
-      - name: Rank with fix-first
+      - name: Rank with fix-first (SARIF, for code scanning)
+        uses: ronkatz72/fix-first@01fcbca6895077399b5a1e5284fbb0727433bc9c # v0.1.0
+        with:
+          output: ${{ runner.temp }}/sarif/fix-first.sarif
+          sarif: |
+            ${{ runner.temp }}/sarif/semgrep.sarif
+            ${{ runner.temp }}/sarif/trivy.sarif
+
+      - name: Summary
         run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/sarif"
-          ff=(java -jar "$RUNNER_TEMP/tool/fix-first.jar" --kev "$RUNNER_TEMP/kev.json" --epss "$RUNNER_TEMP/epss.csv.gz")
-          "${ff[@]}" semgrep.sarif trivy.sarif | tee "$RUNNER_TEMP/report.txt"
-          "${ff[@]}" --format sarif --output fix-first.sarif semgrep.sarif trivy.sarif
           {
             echo "## fix-first"
             echo

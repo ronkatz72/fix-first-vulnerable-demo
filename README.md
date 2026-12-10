@@ -30,11 +30,12 @@ built or run.
 The [Scan workflow](.github/workflows/scan.yml) runs on every push and pull request and
 weekly:
 
-1. builds fix-first from its main branch;
-2. runs Semgrep on the code and Trivy on `pom.xml`, both pinned by SHA-256 or image digest;
-3. downloads today's CISA KEV catalog and EPSS scores;
-4. ranks the findings with fix-first and writes them as one SARIF file;
-5. uploads that file to code scanning, so each issue is one alert under
+1. runs Semgrep on the code and Trivy on `pom.xml`, both pinned by SHA-256 or image digest;
+2. ranks the findings with the
+   [fix-first GitHub Action](https://github.com/ronkatz72/fix-first#github-action), pinned
+   to the commit of release v0.1.0. The action downloads the release jar, checks its build
+   attestation, downloads today's CISA KEV catalog and EPSS scores, and writes one SARIF file;
+3. uploads that file to code scanning, so each issue is one alert under
    **Security > Code scanning**, labelled critical, high, medium or low by fix-first's
    priority.
 

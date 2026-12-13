@@ -64,12 +64,12 @@ jobs:
           "$RUNNER_TEMP/trivy" fs --scanners vuln --offline-scan --skip-version-check \
             --format sarif --output "$RUNNER_TEMP/sarif/trivy.sarif" .
 
-      # fix-first, from its v0.3.0 release. The action downloads the release jar, verifies
+      # fix-first, from its v0.4.0 release. The action downloads the release jar, verifies
       # that fix-first's release workflow built it from main, and fetches today's KEV and
       # EPSS data. It also writes the start of the report to this run's page. Pinned by
       # commit SHA: a tag can be moved.
       - name: Rank with fix-first
-        uses: ronkatz72/fix-first@34eaf5661593c273449c2019c6ddb96a51cf1c2d # v0.3.0
+        uses: ronkatz72/fix-first@b77923ccac3e2eef2983a6e81c8c68367f96128a # v0.4.0
         with:
           output: ${{ runner.temp }}/sarif/fix-first.sarif
           sarif: |

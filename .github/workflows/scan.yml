@@ -64,37 +64,17 @@ jobs:
           "$RUNNER_TEMP/trivy" fs --scanners vuln --offline-scan --skip-version-check \
             --format sarif --output "$RUNNER_TEMP/sarif/trivy.sarif" .
 
-      # fix-first, from its v0.2.1 release. The action downloads the release jar, verifies
+      # fix-first, from its v0.3.0 release. The action downloads the release jar, verifies
       # that fix-first's release workflow built it from main, and fetches today's KEV and
-      # EPSS data. Pinned by commit SHA: a tag can be moved.
-      - name: Rank with fix-first (text, for the summary)
-        uses: ronkatz72/fix-first@f8d9c0d15f198237fb685593f069be2d104c083a # v0.2.1
-        with:
-          format: text
-          output: ${{ runner.temp }}/report.txt
-          sarif: |
-            ${{ runner.temp }}/sarif/semgrep.sarif
-            ${{ runner.temp }}/sarif/trivy.sarif
-
-      - name: Rank with fix-first (SARIF, for code scanning)
-        uses: ronkatz72/fix-first@f8d9c0d15f198237fb685593f069be2d104c083a # v0.2.1
+      # EPSS data. It also writes the start of the report to this run's page. Pinned by
+      # commit SHA: a tag can be moved.
+      - name: Rank with fix-first
+        uses: ronkatz72/fix-first@34eaf5661593c273449c2019c6ddb96a51cf1c2d # v0.3.0
         with:
           output: ${{ runner.temp }}/sarif/fix-first.sarif
           sarif: |
             ${{ runner.temp }}/sarif/semgrep.sarif
             ${{ runner.temp }}/sarif/trivy.sarif
-
-      - name: Summary
-        run: |
-          {
-            echo "## fix-first"
-            echo
-            echo "Uploaded to code scanning as one alert per issue; see Security > Code scanning."
-            echo
-            echo '```'
-            cat "$RUNNER_TEMP/report.txt"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload to code scanning
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

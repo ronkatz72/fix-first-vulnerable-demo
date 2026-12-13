@@ -33,8 +33,9 @@ weekly:
 1. runs Semgrep on the code and Trivy on `pom.xml`, both pinned by SHA-256 or image digest;
 2. ranks the findings with the
    [fix-first GitHub Action](https://github.com/ronkatz72/fix-first#github-action), pinned
-   to the commit of release v0.2.1. The action downloads the release jar, checks its build
-   attestation, downloads today's CISA KEV catalog and EPSS scores, and writes one SARIF file;
+   to the commit of release v0.3.0. The action downloads the release jar, checks its build
+   attestation, downloads today's CISA KEV catalog and EPSS scores, writes one SARIF file,
+   and shows the start of the report on the run's page;
 3. uploads that file to code scanning, so each issue is one alert under
    **Security > Code scanning**, labelled critical, high, medium or low by fix-first's
    priority.

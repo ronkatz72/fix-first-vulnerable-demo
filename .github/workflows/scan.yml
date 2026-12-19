@@ -33,6 +33,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read          # find and download main's latest baseline
       security-events: write # upload SARIF to code scanning
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,23 +65,70 @@ jobs:
           "$RUNNER_TEMP/trivy" fs --scanners vuln --offline-scan --skip-version-check \
             --format sarif --output "$RUNNER_TEMP/sarif/trivy.sarif" .
 
-      # fix-first, from its v0.4.0 release. The action downloads the release jar, verifies
+      # On a pull request, the baseline is the JSON report that the latest successful scan of
+      # main kept as an artifact (see "Write the baseline" below). Without one, for example
+      # before main has been scanned once, the pull request is ranked but not compared.
+      - name: Get the baseline from main
+        id: baseline
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scan.yml --branch main \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -n "$run_id" ]] && gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+              --name fix-first-baseline --dir "$RUNNER_TEMP/baseline"; then
+            echo "args=--baseline $RUNNER_TEMP/baseline/fix-first-baseline.json --fail-on-new high" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No baseline from main yet, so this pull request is not compared."
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
+
+      # fix-first, from its v0.5.0 release. The action downloads the release jar, verifies
       # that fix-first's release workflow built it from main, and fetches today's KEV and
       # EPSS data. It also writes the start of the report to this run's page. Pinned by
-      # commit SHA: a tag can be moved.
+      # commit SHA: a tag can be moved. With a baseline, the step fails when the pull request
+      # adds a finding of high priority or above; the report is written first.
       - name: Rank with fix-first
-        uses: ronkatz72/fix-first@b77923ccac3e2eef2983a6e81c8c68367f96128a # v0.4.0
+        uses: ronkatz72/fix-first@85c4f3ed8c0b70f4bba0b13d9568d996081bcbe8 # v0.5.0
         with:
           output: ${{ runner.temp }}/sarif/fix-first.sarif
+          args: ${{ steps.baseline.outputs.args }}
           sarif: |
             ${{ runner.temp }}/sarif/semgrep.sarif
             ${{ runner.temp }}/sarif/trivy.sarif
 
+      # The alerts of a failed run explain the failure, so they are uploaded after it too.
       - name: Upload to code scanning
+        if: ${{ !cancelled() }}
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: ${{ runner.temp }}/sarif/fix-first.sarif
           category: fix-first
+
+      # What a pull request is compared with: main's report as JSON, with the findings the
+      # scanners suppressed too, so that one suppressed here and not there is not new.
+      - name: Write the baseline
+        if: github.ref == 'refs/heads/main'
+        uses: ronkatz72/fix-first@85c4f3ed8c0b70f4bba0b13d9568d996081bcbe8 # v0.5.0
+        with:
+          format: json
+          output: ${{ runner.temp }}/sarif/fix-first-baseline.json
+          args: --include-suppressed
+          summary: "false"
+          sarif: |
+            ${{ runner.temp }}/sarif/semgrep.sarif
+            ${{ runner.temp }}/sarif/trivy.sarif
+
+      - name: Keep the baseline
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fix-first-baseline
+          path: ${{ runner.temp }}/sarif/fix-first-baseline.json
+          retention-days: 30
+          if-no-files-found: error
 
       - name: Keep the SARIF files
         if: always()

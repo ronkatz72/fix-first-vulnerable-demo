@@ -47,5 +47,13 @@
             <artifactId>xstream</artifactId>
             <version>1.4.5</version>
         </dependency>
+
+        <!-- Added to check that a pull request that brings a new vulnerable dependency fails
+             the scan. CVE-2022-1471: unsafe deserialization, critical by score. -->
+        <dependency>
+            <groupId>org.yaml</groupId>
+            <artifactId>snakeyaml</artifactId>
+            <version>1.30</version>
+        </dependency>
     </dependencies>
 </project>

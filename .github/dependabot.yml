@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # Only the actions of the workflow. The Maven dependencies in pom.xml are
+  # vulnerable on purpose, so that the scanners have something to find. A
+  # Maven update here would take that away.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

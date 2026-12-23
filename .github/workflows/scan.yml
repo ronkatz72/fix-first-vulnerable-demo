@@ -85,14 +85,14 @@ jobs:
             echo "args=" >> "$GITHUB_OUTPUT"
           fi
 
-      # fix-first, from its v0.6.0 release. The action downloads the release jar, verifies
+      # fix-first, from its v0.7.0 release. The action downloads the release jar, verifies
       # that fix-first's release workflow built it from main, and fetches today's KEV and
       # EPSS data. It also writes the start of the report to this run's page: the first 10
       # packages to upgrade, then the findings. Pinned by commit SHA: a tag can be moved. With
       # a baseline, the step fails when the pull request adds a finding of high priority or
       # above; the report is written first.
       - name: Rank with fix-first
-        uses: ronkatz72/fix-first@8b40c0d4c62f07dc635043bf4fc3ee51eb4583c1 # v0.6.0
+        uses: ronkatz72/fix-first@2623d28e064aef7437a98e33680fb26c7ebbecdf # v0.7.0
         with:
           output: ${{ runner.temp }}/sarif/fix-first.sarif
           args: ${{ steps.baseline.outputs.args }}
@@ -112,7 +112,7 @@ jobs:
       # scanners suppressed too, so that one suppressed here and not there is not new.
       - name: Write the baseline
         if: github.ref == 'refs/heads/main'
-        uses: ronkatz72/fix-first@8b40c0d4c62f07dc635043bf4fc3ee51eb4583c1 # v0.6.0
+        uses: ronkatz72/fix-first@2623d28e064aef7437a98e33680fb26c7ebbecdf # v0.7.0
         with:
           format: json
           output: ${{ runner.temp }}/sarif/fix-first-baseline.json

@@ -27,28 +27,43 @@ built or run.
 
 ## How it is scanned
 
-The [Scan workflow](.github/workflows/scan.yml) runs on every push and pull request and
+The [Scan workflow](.github/workflows/scan.yml) runs on every push and pull request, and
 weekly:
 
-1. runs Semgrep on the code and Trivy on `pom.xml`, both pinned by SHA-256 or image digest;
-2. ranks the findings with the
-   [fix-first GitHub Action](https://github.com/ronkatz72/fix-first#github-action), pinned
-   to the commit of release v0.4.0. The action downloads the release jar, checks its build
-   attestation, downloads today's CISA KEV catalog and EPSS scores, writes one SARIF file,
-   and shows the start of the report on the run's page;
-3. uploads that file to code scanning, so each issue is one alert under
+1. Semgrep scans the code and Trivy scans `pom.xml`. Both are pinned by SHA-256 or image
+   digest.
+2. On a pull request, the findings are compared with the report that the last successful
+   scan of `main` kept as an artifact.
+3. The [fix-first GitHub Action](https://github.com/ronkatz72/fix-first#github-action),
+   pinned to the commit of release v0.8.0, ranks the findings with today's CISA KEV
+   catalog and EPSS scores and writes one SARIF file. It also writes the start of the
+   report to the run's page and, on a pull request, to one comment that it updates on
+   every run.
+4. The workflow uploads the SARIF file to code scanning, so each issue is one alert under
    **Security > Code scanning**, labelled critical, high, medium or low by fix-first's
    priority.
 
-## What to check in the alerts
+## Pull requests
 
-- **Severity follows fix-first's priority.** A finding in CISA KEV is labelled critical even
+The scan compares a pull request with `main` and fails if the pull request adds a finding of
+high priority or above. The report is written first, so the run page and the comment say
+why.
+
+To see it fail, open a pull request from the branch `new-vulnerable-dependency`. It adds
+snakeyaml 1.30 (CVE-2022-1471, critical by score) to `pom.xml`.
+
+## What to check
+
+- Severity follows fix-first's priority. A finding in CISA KEV is labelled critical even
   when the scanner rated it lower.
-- **The reason is in the alert.** Each alert's message ends with fix-first's verdict, for
-  example `fix-first: critical. In CISA KEV since 2021-12-10, used in ransomware campaigns.`
-- **CWEs are shown** on code findings.
-- **Alerts keep their identity between runs.** Running the workflow again updates the same
-  alerts instead of opening new ones; fixing an issue closes its alert.
+- The reason is in the alert. Each alert's message ends with fix-first's verdict, for
+  example `fix-first: critical. In CISA KEV since 2021-12-10, used in ransomware
+  campaigns. Found by Trivy.`
+- Code findings show their CWE.
+- Alerts keep their identity between runs. Running the workflow again updates the same
+  alerts instead of opening new ones, and fixing an issue closes its alert.
+- The run page and the comment show a table of packages. A package with a vulnerability in
+  CISA KEV is marked with a red circle and `KEV (N)`, and comes first.
 
 ## License
 

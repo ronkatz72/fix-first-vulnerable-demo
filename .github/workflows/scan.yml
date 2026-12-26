@@ -86,7 +86,15 @@ jobs:
             echo "args=" >> "$GITHUB_OUTPUT"
           fi
 
-      # fix-first, from its v0.8.0 release. The action downloads the release jar, verifies
+      # fix-first does not read the clock, so the date of the scan is given to it. The report then
+      # says when it was made, which commit was scanned and which run made it. The run id comes
+      # from the action itself; in a pull request the commit is the last one of the branch, not
+      # the temporary merge commit that github.sha is there.
+      - name: Scan date
+        id: when
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      # fix-first, from its v0.9.0 release. The action downloads the release jar, verifies
       # that fix-first's release workflow built it from main, and fetches today's KEV and
       # EPSS data. It also writes the start of the report to this run's page: the first 10
       # packages to upgrade, then the findings. With comment: true, a pull request gets the
@@ -95,9 +103,11 @@ jobs:
       # Pinned by commit SHA: a tag can be moved. With a baseline, the step fails when the
       # pull request adds a finding of high priority or above; the report is written first.
       - name: Rank with fix-first
-        uses: ronkatz72/fix-first@0579ac0186ef0694e34fa571a4053f926e14b152 # v0.8.0
+        uses: ronkatz72/fix-first@c0407a8991766d14753e36e8d767409c5d7e9c34 # v0.9.0
         with:
           comment: "true"
+          run-date: ${{ steps.when.outputs.day }}
+          commit-sha: ${{ github.event.pull_request.head.sha || github.sha }}
           output: ${{ runner.temp }}/sarif/fix-first.sarif
           args: ${{ steps.baseline.outputs.args }}
           sarif: |
@@ -116,10 +126,12 @@ jobs:
       # scanners suppressed too, so that one suppressed here and not there is not new.
       - name: Write the baseline
         if: github.ref == 'refs/heads/main'
-        uses: ronkatz72/fix-first@0579ac0186ef0694e34fa571a4053f926e14b152 # v0.8.0
+        uses: ronkatz72/fix-first@c0407a8991766d14753e36e8d767409c5d7e9c34 # v0.9.0
         with:
           format: json
           output: ${{ runner.temp }}/sarif/fix-first-baseline.json
+          run-date: ${{ steps.when.outputs.day }}
+          commit-sha: ${{ github.event.pull_request.head.sha || github.sha }}
           args: --include-suppressed
           summary: "false"
           sarif: |

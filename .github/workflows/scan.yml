@@ -35,6 +35,7 @@ jobs:
       contents: read
       actions: read          # find and download main's latest baseline
       security-events: write # upload SARIF to code scanning
+      pull-requests: write   # the fix-first comment on a pull request
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,15 +86,18 @@ jobs:
             echo "args=" >> "$GITHUB_OUTPUT"
           fi
 
-      # fix-first, from its v0.7.0 release. The action downloads the release jar, verifies
+      # fix-first, from its v0.8.0 release. The action downloads the release jar, verifies
       # that fix-first's release workflow built it from main, and fetches today's KEV and
       # EPSS data. It also writes the start of the report to this run's page: the first 10
-      # packages to upgrade, then the findings. Pinned by commit SHA: a tag can be moved. With
-      # a baseline, the step fails when the pull request adds a finding of high priority or
-      # above; the report is written first.
+      # packages to upgrade, then the findings. With comment: true, a pull request gets the
+      # same text as one comment that is updated on every run; a pull request from a fork or
+      # from Dependabot has a read-only token, so there the comment is skipped or only warns.
+      # Pinned by commit SHA: a tag can be moved. With a baseline, the step fails when the
+      # pull request adds a finding of high priority or above; the report is written first.
       - name: Rank with fix-first
-        uses: ronkatz72/fix-first@2623d28e064aef7437a98e33680fb26c7ebbecdf # v0.7.0
+        uses: ronkatz72/fix-first@0579ac0186ef0694e34fa571a4053f926e14b152 # v0.8.0
         with:
+          comment: "true"
           output: ${{ runner.temp }}/sarif/fix-first.sarif
           args: ${{ steps.baseline.outputs.args }}
           sarif: |
@@ -112,7 +116,7 @@ jobs:
       # scanners suppressed too, so that one suppressed here and not there is not new.
       - name: Write the baseline
         if: github.ref == 'refs/heads/main'
-        uses: ronkatz72/fix-first@2623d28e064aef7437a98e33680fb26c7ebbecdf # v0.7.0
+        uses: ronkatz72/fix-first@0579ac0186ef0694e34fa571a4053f926e14b152 # v0.8.0
         with:
           format: json
           output: ${{ runner.temp }}/sarif/fix-first-baseline.json

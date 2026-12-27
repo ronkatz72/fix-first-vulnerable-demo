@@ -35,7 +35,7 @@ weekly:
 2. On a pull request, the findings are compared with the report that the last successful
    scan of `main` kept as an artifact.
 3. The [fix-first GitHub Action](https://github.com/ronkatz72/fix-first#github-action),
-   pinned to the commit of release v0.9.0, ranks the findings with today's CISA KEV
+   pinned to the commit of release v0.10.0, ranks the findings with today's CISA KEV
    catalog and EPSS scores and writes one SARIF file. It also writes the start of the
    report to the run's page and, on a pull request, to one comment that it updates on
    every run.

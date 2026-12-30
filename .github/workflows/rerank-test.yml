@@ -1,0 +1,254 @@
+name: Re-rank test
+
+# A test of fix-first's scheduled re-rank (fix-first issue 79) before it is released. It is the
+# example docs/examples/scan-and-rerank.yml of fix-first, with these changes:
+#
+#   - It runs by hand only, so it never scans on its own. The two inputs stand in for the schedule.
+#   - fix-first is built from the commit named below and run with the action's jar input, because
+#     no release has the new output yet. After the release, remove the build steps and the jar
+#     input, and put the release commit and version there instead.
+#   - One input makes the run use an invented KEV file that lists a finding of the stored report
+#     that is not in the real catalog, so a finding is raised and the run alerts.
+#
+# Run it from main (Actions, Re-rank test, Run workflow), in this order:
+#
+#   1. rerank off, invented_kev off   Scans and ranks. Saves the scan and the report. Green.
+#   2. rerank on,  invented_kev off   Ranks the stored scan again. Nothing changed. Green.
+#   3. rerank on,  invented_kev on    One finding is raised. The run fails with exit code 5, and
+#                                     the report is saved first.
+#   4. rerank on,  invented_kev off   The raised finding is lowered again, which does not fail.
+#
+# Run 3 saves a report that has an invented KEV entry, so run 4 compares with it. The entry is
+# only in fix-first's report, never in code scanning.
+
+on:
+  workflow_dispatch:
+    inputs:
+      rerank:
+        description: Rank the stored scan again, without running the scanner
+        type: boolean
+        default: false
+      invented_kev:
+        description: Use an invented KEV file that lists one finding of the stored report
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read          # find and download the artifacts of an earlier run
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # fix-first at the merge of pull request 95, which adds summary.baseline.changed.
+  FIX_FIRST_COMMIT: 65876638692ee2e356a8d818a262f31601d22e28
+  # Pinned by our own SHA-256, as in scan.yml.
+  TRIVY_VERSION: 0.76.2
+  TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+
+jobs:
+  rank:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RERANK: ${{ inputs.rerank }}
+      INVENTED_KEV: ${{ inputs.invented_kev }}
+      MAX_SCAN_AGE_DAYS: "10"
+    steps:
+      # --- Full scan ---------------------------------------------------------------------------
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RERANK != 'true'
+        with:
+          persist-credentials: false
+
+      - name: Make the output folders
+        run: mkdir -p scan "$RUNNER_TEMP/report"
+
+      # Trivy scans this repository's pom.xml. It runs before fix-first's sources are checked out
+      # below, so that their pom.xml is not scanned too.
+      - name: Trivy
+        if: env.RERANK != 'true'
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --max-time 120 --output "$RUNNER_TEMP/trivy.tar.gz" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "$TRIVY_SHA256  $RUNNER_TEMP/trivy.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" fs --scanners vuln --offline-scan --skip-version-check \
+            --format sarif --output scan/trivy.sarif .
+
+      # --- fix-first, built from the commit above -------------------------------------------
+      - name: Get the sources of fix-first
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ronkatz72/fix-first
+          ref: ${{ env.FIX_FIRST_COMMIT }}
+          path: fix-first-src
+          persist-credentials: false
+
+      - name: Build fix-first
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          (cd fix-first-src && ./mvnw --batch-mode --no-transfer-progress package -DskipTests)
+          cp fix-first-src/target/fix-first.jar "$RUNNER_TEMP/fix-first.jar"
+          sha256sum "$RUNNER_TEMP/fix-first.jar"
+
+      # --- The report of the last run on main, and with rerank its scan ----------------------
+      - name: Get the report of the last run on main, and with rerank its scan
+        id: stored
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/stored"
+          mkdir -p "$dir"
+          candidates=""
+          for event in push schedule workflow_dispatch; do
+            ids=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow rerank-test.yml --branch main \
+              --event "$event" --status completed --limit 30 --json databaseId,conclusion \
+              --jq '.[] | select(.conclusion == "success" or .conclusion == "failure") | .databaseId')
+            candidates+="$ids"$'\n'
+          done
+          run_id=""
+          for id in $(sort -rnu <<< "$candidates"); do
+            saved=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
+              --jq '[.artifacts[] | select(.expired | not) | .name] | contains(["fix-first-scan", "fix-first-baseline"])')
+            if [[ "$saved" == true ]]; then run_id="$id"; break; fi
+          done
+          if [[ -z "$run_id" ]]; then
+            if [[ "$RERANK" == true ]]; then
+              echo "::error::there is no stored scan to rank again. Run this workflow once on main without rerank first."
+              exit 1
+            fi
+            if [[ "$INVENTED_KEV" == true ]]; then
+              echo "::error::invented_kev needs a stored report to take a finding from."
+              exit 1
+            fi
+            echo "::notice::no earlier run on main: this run is ranked, not compared"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name fix-first-baseline --dir "$dir/baseline"
+          if [[ "$RERANK" == true ]]; then
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name fix-first-scan --dir scan
+          fi
+          echo "found=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check how old the scan is
+        id: scan
+        run: |
+          set -euo pipefail
+          if [[ "$RERANK" == true ]]; then
+            scanned=$(tr -d '[:space:]' < scan/scanned-at.txt)
+            [[ "$scanned" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error::scan/scanned-at.txt does not hold a date"; exit 1; }
+            commit=$(tr -d '[:space:]' < scan/commit.txt)
+            [[ "$commit" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::scan/commit.txt does not hold a commit"; exit 1; }
+            age=$(( ( $(date -u +%s) - $(date -u -d "$scanned" +%s) ) / 86400 ))
+            if (( age > MAX_SCAN_AGE_DAYS )); then
+              echo "::error::the stored scan is from $scanned, $age days ago (the limit is $MAX_SCAN_AGE_DAYS)."
+              exit 1
+            fi
+          else
+            scanned=$(date -u +%Y-%m-%d)
+            commit="$GITHUB_SHA"
+            echo "$scanned" > scan/scanned-at.txt
+            echo "$commit" > scan/commit.txt
+          fi
+          { echo "date=$scanned"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
+
+      # An invented KEV file: one entry, for a finding of the stored report that is not critical
+      # or high and has a CVE. fix-first then reads that finding as in KEV, which raises it. The
+      # file is for this test only; the real catalog is not used for KEV in such a run.
+      - name: Invent a KEV file
+        id: kev
+        if: env.INVENTED_KEV == 'true'
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/stored/baseline/fix-first-baseline.json"
+          cve=$(jq -r '[.findings[] | select(.priority != "critical" and .priority != "high" and (.cves | length) > 0)][0].cves[0] // empty' "$report")
+          if [[ -z "$cve" ]]; then
+            echo "::error::the stored report has no finding below high with a CVE, so nothing can be raised."
+            exit 1
+          fi
+          echo "::notice::the invented KEV file lists $cve"
+          jq -n --arg cve "$cve" '{
+            title: "Invented catalog for a test",
+            catalogVersion: "2099.01.02",
+            dateReleased: "2099-01-02T00:00:00Z",
+            count: 1,
+            vulnerabilities: [{
+              cveID: $cve, vendorProject: "Invented", product: "Invented",
+              vulnerabilityName: "Invented entry for a test", dateAdded: "2099-01-02",
+              shortDescription: "Invented.", requiredAction: "None.", dueDate: "2099-01-23",
+              knownRansomwareCampaignUse: "Unknown", notes: "", cwes: []
+            }]
+          }' > "$RUNNER_TEMP/kev-invented.json"
+          echo "args=--kev $RUNNER_TEMP/kev-invented.json" >> "$GITHUB_OUTPUT"
+
+      - name: Choose the options
+        id: options
+        env:
+          FOUND: ${{ steps.stored.outputs.found }}
+          KEV_ARGS: ${{ steps.kev.outputs.args }}
+        run: |
+          set -euo pipefail
+          args="--include-suppressed"
+          if [[ "$FOUND" == true ]]; then
+            args+=" --baseline $RUNNER_TEMP/stored/baseline/fix-first-baseline.json --fail-on-new high --fail-on-raised high"
+          fi
+          if [[ -n "${KEV_ARGS:-}" ]]; then args+=" $KEV_ARGS"; fi
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+
+      - name: Rank
+        id: rank
+        # Exit code 5 is the alert; the report is still saved below, and the alert comes after it.
+        continue-on-error: true
+        # The commit of fix-first's merge of pull request 95. After the release: the release commit.
+        uses: ronkatz72/fix-first@65876638692ee2e356a8d818a262f31601d22e28
+        with:
+          jar: ${{ runner.temp }}/fix-first.jar
+          sarif: scan/*.sarif
+          format: json
+          output: ${{ runner.temp }}/report/fix-first-baseline.json
+          run-date: ${{ steps.scan.outputs.date }}
+          commit-sha: ${{ steps.scan.outputs.commit }}
+          args: ${{ steps.options.outputs.args }}
+
+      - name: Show what changed
+        if: ${{ !cancelled() && steps.rank.outputs.report != '' }}
+        env:
+          CHANGED: ${{ steps.rank.outputs.changed }}
+        run: |
+          echo "changed output: '$CHANGED'"
+          jq -c '.summary.baseline' "$RUNNER_TEMP/report/fix-first-baseline.json"
+
+      - name: Save the scan
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.rank.outputs.report != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fix-first-scan
+          path: scan/
+
+      - name: Save the report
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.rank.outputs.report != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fix-first-baseline
+          path: ${{ runner.temp }}/report/fix-first-baseline.json
+
+      - name: Alert, a finding is new or more urgent
+        if: ${{ !cancelled() && steps.rank.outcome == 'failure' && steps.rank.outputs.report != '' }}
+        run: |
+          echo "::error::fix-first found a new or more urgent finding (exit code 5). The report is saved."
+          exit 5
+
+      - name: Ranking failed
+        if: ${{ !cancelled() && steps.rank.outcome == 'failure' && steps.rank.outputs.report == '' }}
+        run: |
+          echo "::error::the Rank step failed before it wrote a report; see its log"
+          exit 1

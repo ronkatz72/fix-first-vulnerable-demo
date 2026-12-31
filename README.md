@@ -28,20 +28,31 @@ built or run.
 ## How it is scanned
 
 The [Scan workflow](.github/workflows/scan.yml) runs on every push and pull request, and
-weekly:
+every day. On Mondays it scans; on the other days it ranks the scan again, see
+[Ranking again every day](#ranking-again-every-day). A scan:
 
 1. Semgrep scans the code and Trivy scans `pom.xml`. Both are pinned by SHA-256 or image
    digest.
 2. On a pull request, the findings are compared with the report that the last successful
    scan of `main` kept as an artifact.
 3. The [fix-first GitHub Action](https://github.com/ronkatz72/fix-first#github-action),
-   pinned to the commit of release v0.10.0, ranks the findings with today's CISA KEV
+   pinned to the commit of release v0.11.0, ranks the findings with today's CISA KEV
    catalog and EPSS scores and writes one SARIF file. It also writes the start of the
    report to the run's page and, on a pull request, to one comment that it updates on
    every run.
 4. The workflow uploads the SARIF file to code scanning, so each issue is one alert under
    **Security > Code scanning**, labelled critical, high, medium or low by fix-first's
    priority.
+
+## Ranking again every day
+
+CISA KEV and EPSS change faster than this code does. On the days when it does not scan, the
+workflow downloads the scanners' output and the report that the last run on `main` kept,
+ranks the same findings again with that day's KEV and EPSS data, and compares the result
+with that report. No scanner runs. The run fails with exit code 5, after the new report is
+saved, if a finding became more urgent or a new one appeared. A stored scan older than 10
+days fails the run, because the weekly scan has not run. How it works is explained in
+[fix-first's documentation](https://github.com/ronkatz72/fix-first/blob/main/docs/rerank.md).
 
 ## Pull requests
 

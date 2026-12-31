@@ -4,6 +4,11 @@ name: Scan
 # the fix-first GitHub Action and today's CISA KEV and EPSS data, and uploads fix-first's
 # SARIF to GitHub code scanning: one alert per issue, labelled by fix-first's priority. The
 # alerts are under Security > Code scanning.
+#
+# The scanners run on every push, on pull requests and once a week. On the other days of the
+# week the scan that main kept is ranked again with that day's KEV and EPSS data, without
+# running a scanner (fix-first's docs/rerank.md). A finding that became more urgent since the
+# last run, or a new one, fails that run with exit code 5, after the report is saved.
 
 on:
   push:
@@ -11,14 +16,19 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    - cron: "41 6 * * 1"
+    - cron: "41 6 * * 1"      # Mondays: run the scanners, then rank
+    - cron: "41 6 * * 0,2-6"  # the other days: rank the stored scan, run no scanner
 
 permissions:
   contents: read
 
+# One run at a time for each branch or pull request. A re-rank that starts while a push is still
+# being scanned would store the older scan again, and the next run would use that one. queue: max
+# lets every run wait its turn; the default cancels a waiting run when another one arrives.
 concurrency:
   group: scan-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 
 env:
   # Pinned by our own SHA-256 or image digest, as in fix-first's own demo.
@@ -33,16 +43,25 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      actions: read          # find and download main's latest baseline
+      actions: read          # find and download main's latest scan and baseline
       security-events: write # upload SARIF to code scanning
       pull-requests: write   # the fix-first comment on a pull request
+    env:
+      # true on the daily schedule only. The cron line here must be the weekly one above, word
+      # for word; GitHub puts the line that fired into github.event.schedule.
+      RERANK: ${{ github.event_name == 'schedule' && github.event.schedule != '41 6 * * 1' }}
+      # A stored scan older than this many days fails the job instead of being ranked again.
+      MAX_SCAN_AGE_DAYS: "10"
     steps:
+      # --- Full scan: pushes, pull requests, the weekly run and a manual run -------------------
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RERANK != 'true'
         with:
           persist-credentials: false
 
       # Semgrep (SAST): unsafe patterns in the code.
       - name: Semgrep
+        if: env.RERANK != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/sarif"
           docker run --rm \
@@ -56,6 +75,7 @@ jobs:
       # the declared dependencies without fetching their POMs from Maven Central, which
       # rate-limits shared runners; the vulnerability database is still downloaded.
       - name: Trivy
+        if: env.RERANK != 'true'
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
@@ -89,12 +109,20 @@ jobs:
       # fix-first does not read the clock, so the date of the scan is given to it. The report then
       # says when it was made, which commit was scanned and which run made it. The run id comes
       # from the action itself; in a pull request the commit is the last one of the branch, not
-      # the temporary merge commit that github.sha is there.
+      # the temporary merge commit that github.sha is there. The date and the commit are also
+      # written next to the scanners' output, which main keeps (see "Keep the scan"), so that a
+      # re-rank can name the date and commit of the scan and not its own.
       - name: Scan date
         id: when
-        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+        if: env.RERANK != 'true'
+        run: |
+          set -euo pipefail
+          day=$(date -u +%F)
+          echo "day=$day" >> "$GITHUB_OUTPUT"
+          echo "$day" > "$RUNNER_TEMP/sarif/scanned-at.txt"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/sarif/commit.txt"
 
-      # fix-first, from its v0.10.0 release. The action downloads the release jar, verifies
+      # fix-first, from its v0.11.0 release. The action downloads the release jar, verifies
       # that fix-first's release workflow built it from main, and fetches today's KEV and
       # EPSS data. It also writes the start of the report to this run's page: the first 10
       # packages to upgrade, then the findings. With comment: true, a pull request gets the
@@ -103,7 +131,8 @@ jobs:
       # Pinned by commit SHA: a tag can be moved. With a baseline, the step fails when the
       # pull request adds a finding of high priority or above; the report is written first.
       - name: Rank with fix-first
-        uses: ronkatz72/fix-first@b83974af7adb0b2e8817c905433b21aa198d02b9 # v0.10.0
+        if: env.RERANK != 'true'
+        uses: ronkatz72/fix-first@6f32ae24acdb231e96b5277898346e9e2979f0fe # v0.11.0
         with:
           comment: "true"
           run-date: ${{ steps.when.outputs.day }}
@@ -116,17 +145,18 @@ jobs:
 
       # The alerts of a failed run explain the failure, so they are uploaded after it too.
       - name: Upload to code scanning
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.RERANK != 'true' }}
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: ${{ runner.temp }}/sarif/fix-first.sarif
           category: fix-first
 
-      # What a pull request is compared with: main's report as JSON, with the findings the
-      # scanners suppressed too, so that one suppressed here and not there is not new.
+      # What a pull request is compared with, and what a re-rank starts from: main's report as
+      # JSON, with the findings the scanners suppressed too, so that one suppressed here and not
+      # there is not new.
       - name: Write the baseline
-        if: github.ref == 'refs/heads/main'
-        uses: ronkatz72/fix-first@b83974af7adb0b2e8817c905433b21aa198d02b9 # v0.10.0
+        if: github.ref == 'refs/heads/main' && env.RERANK != 'true'
+        uses: ronkatz72/fix-first@6f32ae24acdb231e96b5277898346e9e2979f0fe # v0.11.0
         with:
           format: json
           output: ${{ runner.temp }}/sarif/fix-first-baseline.json
@@ -139,7 +169,7 @@ jobs:
             ${{ runner.temp }}/sarif/trivy.sarif
 
       - name: Keep the baseline
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && env.RERANK != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fix-first-baseline
@@ -147,11 +177,136 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      # The scanners' output and the date and commit of the scan. Only runs on main save it, so
+      # a pull request never replaces what the next re-rank reads.
+      - name: Keep the scan
+        if: github.ref == 'refs/heads/main' && env.RERANK != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fix-first-scan
+          path: |
+            ${{ runner.temp }}/sarif/semgrep.sarif
+            ${{ runner.temp }}/sarif/trivy.sarif
+            ${{ runner.temp }}/sarif/scanned-at.txt
+            ${{ runner.temp }}/sarif/commit.txt
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Keep the SARIF files
-        if: always()
+        if: always() && env.RERANK != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sarif
           path: ${{ runner.temp }}/sarif/
           retention-days: 30
           if-no-files-found: ignore
+
+      # --- Re-rank: the scan and the report that main kept ----------------------------------
+      - name: Get the stored scan and report
+        id: stored
+        if: env.RERANK == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sarif" "$RUNNER_TEMP/stored" "$RUNNER_TEMP/report"
+          # No "|| true" and no 2>/dev/null anywhere here: a permission error or an API error
+          # stops the job.
+          # Only these events: --branch goes by the name of the head branch, so it also matches a
+          # pull request from the main branch of a fork, and such a pull request can change this
+          # file and upload any report it likes.
+          candidates=""
+          for event in push schedule workflow_dispatch; do
+            ids=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scan.yml --branch main \
+              --event "$event" --status completed --limit 30 --json databaseId,conclusion \
+              --jq '.[] | select(.conclusion == "success" or .conclusion == "failure") | .databaseId')
+            candidates+="$ids"$'\n'
+          done
+          run_id=""
+          for id in $(sort -rnu <<< "$candidates"); do   # the newest run has the highest id
+            # A run that failed to alert (exit code 5) still saved its scan and report; one that
+            # failed before both uploads did not, and the next one is tried.
+            saved=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
+              --jq '[.artifacts[] | select(.expired | not) | .name] | contains(["fix-first-scan", "fix-first-baseline"])')
+            if [[ "$saved" == true ]]; then run_id="$id"; break; fi
+          done
+          if [[ -z "$run_id" ]]; then
+            echo "::error::there is no stored scan to rank again. Run this workflow once on main (Actions, Run workflow) first."
+            exit 1
+          fi
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name fix-first-baseline --dir "$RUNNER_TEMP/stored/baseline"
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name fix-first-scan --dir "$RUNNER_TEMP/sarif"
+
+      # The date the scanners ran and the commit they scanned, kept next to their output. A
+      # re-rank copies them on, so the report does not name the date or commit of the re-rank.
+      - name: Check how old the scan is
+        id: age
+        if: env.RERANK == 'true'
+        run: |
+          set -euo pipefail
+          scanned=$(tr -d '[:space:]' < "$RUNNER_TEMP/sarif/scanned-at.txt")
+          [[ "$scanned" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error::scanned-at.txt does not hold a date"; exit 1; }
+          commit=$(tr -d '[:space:]' < "$RUNNER_TEMP/sarif/commit.txt")
+          [[ "$commit" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::commit.txt does not hold a commit"; exit 1; }
+          age=$(( ( $(date -u +%s) - $(date -u -d "$scanned" +%s) ) / 86400 ))
+          if (( age > MAX_SCAN_AGE_DAYS )); then
+            echo "::error::the stored scan is from $scanned, $age days ago (the limit is $MAX_SCAN_AGE_DAYS). The weekly scan has not run or has failed."
+            exit 1
+          fi
+          { echo "date=$scanned"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
+
+      - name: Rank the stored scan again
+        id: rerank
+        if: env.RERANK == 'true'
+        # The step fails with exit code 5 when something is new or more urgent. That is the alert,
+        # but the report is still wanted: it is saved below, and the alert comes after it.
+        # --fail-on-raised is also the level for a new advisory in a package that was there.
+        continue-on-error: true
+        uses: ronkatz72/fix-first@6f32ae24acdb231e96b5277898346e9e2979f0fe # v0.11.0
+        with:
+          format: json
+          output: ${{ runner.temp }}/report/fix-first-baseline.json
+          run-date: ${{ steps.age.outputs.date }}
+          commit-sha: ${{ steps.age.outputs.commit }}
+          args: --include-suppressed --baseline ${{ runner.temp }}/stored/baseline/fix-first-baseline.json --fail-on-new high --fail-on-raised high
+          sarif: |
+            ${{ runner.temp }}/sarif/semgrep.sarif
+            ${{ runner.temp }}/sarif/trivy.sarif
+
+      # The scan and the report are saved again by every re-rank, so that the next one finds
+      # both in the latest run. Only runs on main save anything.
+      - name: Keep the scan again
+        if: ${{ !cancelled() && env.RERANK == 'true' && github.ref == 'refs/heads/main' && steps.rerank.outputs.report != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fix-first-scan
+          path: |
+            ${{ runner.temp }}/sarif/semgrep.sarif
+            ${{ runner.temp }}/sarif/trivy.sarif
+            ${{ runner.temp }}/sarif/scanned-at.txt
+            ${{ runner.temp }}/sarif/commit.txt
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Keep the report
+        if: ${{ !cancelled() && env.RERANK == 'true' && github.ref == 'refs/heads/main' && steps.rerank.outputs.report != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fix-first-baseline
+          path: ${{ runner.temp }}/report/fix-first-baseline.json
+          retention-days: 30
+          if-no-files-found: error
+
+      # Exit code 5 from the re-rank step is told apart from a real failure by the report output,
+      # which is set only when fix-first wrote its report.
+      - name: Alert, a finding is new or more urgent
+        if: ${{ !cancelled() && env.RERANK == 'true' && steps.rerank.outcome == 'failure' && steps.rerank.outputs.report != '' }}
+        run: |
+          echo "::error::fix-first found a new or more urgent finding (exit code 5). The run's summary page lists it, and the report is saved."
+          exit 5
+
+      - name: Ranking failed
+        if: ${{ !cancelled() && env.RERANK == 'true' && steps.rerank.outcome == 'failure' && steps.rerank.outputs.report == '' }}
+        run: |
+          echo "::error::the re-rank step failed before it wrote a report; see its log"
+          exit 1

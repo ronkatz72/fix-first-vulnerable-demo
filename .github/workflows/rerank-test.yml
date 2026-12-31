@@ -3,35 +3,37 @@ name: Re-rank test
 # A test of fix-first's scheduled re-rank (fix-first issue 79) before it is released. It is the
 # example docs/examples/scan-and-rerank.yml of fix-first, with these changes:
 #
-#   - It runs by hand only, so it never scans on its own. The two inputs stand in for the schedule.
+#   - It runs by hand only, so it never scans on its own. The scenario stands in for the schedule.
 #   - fix-first is built from the commit named below and run with the action's jar input, because
 #     no release has the new output yet. After the release, remove the build steps and the jar
 #     input, and put the release commit and version there instead.
-#   - One input makes the run use an invented KEV file that lists a finding of the stored report
-#     that is not in the real catalog, so a finding is raised and the run alerts.
+#   - One scenario uses the real KEV catalog plus one invented entry, for a finding of the stored
+#     report that is not in the real catalog. Exactly that finding is raised and the run alerts.
+#     The invented file must hold the whole real catalog: a file with only the invented entry
+#     would take KEV away from every finding that is really in it.
 #
 # Run it from main (Actions, Re-rank test, Run workflow), in this order:
 #
-#   1. rerank off, invented_kev off   Scans and ranks. Saves the scan and the report. Green.
-#   2. rerank on,  invented_kev off   Ranks the stored scan again. Nothing changed. Green.
-#   3. rerank on,  invented_kev on    One finding is raised. The run fails with exit code 5, and
-#                                     the report is saved first.
-#   4. rerank on,  invented_kev off   The raised finding is lowered again, which does not fail.
+#   1. scan                       Scans and ranks. Saves the scan and the report. Green.
+#   2. rerank                     Ranks the stored scan again. Nothing changed. Green.
+#   3. rerank-with-invented-kev   One finding is raised. The run fails with exit code 5, and the
+#                                 report is saved first.
+#   4. rerank                     The finding is lowered again, which does not fail. Green.
 #
-# Run 3 saves a report that has an invented KEV entry, so run 4 compares with it. The entry is
+# Run 3 saves a report in which that finding is in KEV, so run 4 compares with it. The entry is
 # only in fix-first's report, never in code scanning.
 
 on:
   workflow_dispatch:
     inputs:
-      rerank:
-        description: Rank the stored scan again, without running the scanner
-        type: boolean
-        default: false
-      invented_kev:
-        description: Use an invented KEV file that lists one finding of the stored report
-        type: boolean
-        default: false
+      scenario:
+        description: What to run
+        type: choice
+        default: scan
+        options:
+          - scan
+          - rerank
+          - rerank-with-invented-kev
 
 permissions:
   contents: read
@@ -53,8 +55,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      RERANK: ${{ inputs.rerank }}
-      INVENTED_KEV: ${{ inputs.invented_kev }}
+      RERANK: ${{ inputs.scenario != 'scan' }}
+      INVENTED_KEV: ${{ inputs.scenario == 'rerank-with-invented-kev' }}
       MAX_SCAN_AGE_DAYS: "10"
     steps:
       # --- Full scan ---------------------------------------------------------------------------
@@ -161,9 +163,11 @@ jobs:
           fi
           { echo "date=$scanned"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
 
-      # An invented KEV file: one entry, for a finding of the stored report that is not critical
-      # or high and has a CVE. fix-first then reads that finding as in KEV, which raises it. The
-      # file is for this test only; the real catalog is not used for KEV in such a run.
+      # An invented KEV file: today's real catalog plus one entry, for a finding of the stored
+      # report that is not critical or high and has a CVE. fix-first then reads that finding as in
+      # KEV, which raises it, and nothing else changes. The whole real catalog has to be in the
+      # file, because a file given with --kev replaces the catalog that fix-first would download.
+      # The file is for this test only. The version of the catalog in the report says "+invented".
       - name: Invent a KEV file
         id: kev
         if: env.INVENTED_KEV == 'true'
@@ -175,19 +179,20 @@ jobs:
             echo "::error::the stored report has no finding below high with a CVE, so nothing can be raised."
             exit 1
           fi
-          echo "::notice::the invented KEV file lists $cve"
-          jq -n --arg cve "$cve" '{
-            title: "Invented catalog for a test",
-            catalogVersion: "2099.01.02",
-            dateReleased: "2099-01-02T00:00:00Z",
-            count: 1,
-            vulnerabilities: [{
+          echo "::notice::the invented KEV file adds $cve to the real catalog"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --max-time 120 --output "$RUNNER_TEMP/kev-real.json" \
+            "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+          jq --arg cve "$cve" '
+            .vulnerabilities += [{
               cveID: $cve, vendorProject: "Invented", product: "Invented",
               vulnerabilityName: "Invented entry for a test", dateAdded: "2099-01-02",
               shortDescription: "Invented.", requiredAction: "None.", dueDate: "2099-01-23",
               knownRansomwareCampaignUse: "Unknown", notes: "", cwes: []
             }]
-          }' > "$RUNNER_TEMP/kev-invented.json"
+            | .count = (.vulnerabilities | length)
+            | .catalogVersion = ((.catalogVersion // "") + "+invented")
+          ' "$RUNNER_TEMP/kev-real.json" > "$RUNNER_TEMP/kev-invented.json"
           echo "args=--kev $RUNNER_TEMP/kev-invented.json" >> "$GITHUB_OUTPUT"
 
       - name: Choose the options
